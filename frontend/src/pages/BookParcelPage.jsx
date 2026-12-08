@@ -1,11 +1,10 @@
-import { useState } from 'react';
-import { Link } from 'react-router-dom';
+import { useEffect, useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
-import { useParcels } from '../context/ParcelContext';
+import { API_BASE_URL } from '../utils/api';
 import {
   BASE_CHARGE,
   EXPRESS_MULTIPLIER,
-  ORIGIN_HUBS,
   RATE_PER_KG,
   calculateEstimatedCharge,
   formatRupees,
@@ -23,27 +22,87 @@ const POPULAR_CITIES = [
 ];
 
 function BookParcelPage() {
-  const { customer } = useAuth();
-  const { addDemoParcel } = useParcels();
+  const { token, logout } = useAuth();
+  const navigate = useNavigate();
 
-  const [originHub, setOriginHub] = useState(ORIGIN_HUBS[0]);
+  const [hubs, setHubs] = useState([]);
+  const [hubsLoading, setHubsLoading] = useState(true);
+  const [hubsError, setHubsError] = useState('');
+
+  const [originHubId, setOriginHubId] = useState('');
   const [destinationCity, setDestinationCity] = useState('');
   const [weightKg, setWeightKg] = useState('2');
   const [serviceType, setServiceType] = useState('standard');
+
   const [errors, setErrors] = useState({});
-  const [bookingSummary, setBookingSummary] = useState(null);
+  const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState('');
+  const [bookingResult, setBookingResult] = useState(null);
+
+  useEffect(() => {
+    const controller = new AbortController();
+
+    async function fetchHubs() {
+      setHubsLoading(true);
+      setHubsError('');
+
+      try {
+        const response = await fetch(`${API_BASE_URL}/api/v1/hubs`, {
+          method: 'GET',
+          signal: controller.signal,
+        });
+
+        if (!response.ok) {
+          throw new Error(`HTTP ${response.status}`);
+        }
+
+        const data = await response.json();
+        const hubList = Array.isArray(data)
+          ? data
+          : Array.isArray(data?.hubs)
+            ? data.hubs
+            : Array.isArray(data?.data)
+              ? data.data
+              : [];
+
+        setHubs(hubList);
+        if (hubList.length > 0) {
+          setOriginHubId(hubList[0]._id || hubList[0].id || '');
+        }
+      } catch (err) {
+        if (err.name === 'AbortError') {
+          return;
+        }
+        setHubsError('Unable to load origin hubs from server.');
+      } finally {
+        if (!controller.signal.aborted) {
+          setHubsLoading(false);
+        }
+      }
+    }
+
+    fetchHubs();
+
+    return () => {
+      controller.abort();
+    };
+  }, []);
 
   // Calculated directly during render (not stored in separate useState).
   const chargeBreakdown = calculateEstimatedCharge(weightKg, serviceType);
   const isExpress = serviceType === 'express';
+
+  const selectedHub = hubs.find(
+    (hub) => (hub._id || hub.id) === originHubId
+  );
 
   const validateForm = () => {
     const nextErrors = {};
     const trimmedCity = destinationCity.trim();
     const numericWeight = Number(weightKg);
 
-    if (!originHub) {
-      nextErrors.originHub = 'Please select an origin hub.';
+    if (!originHubId) {
+      nextErrors.originHubId = 'Please select a valid origin hub.';
     }
     if (!trimmedCity) {
       nextErrors.destinationCity = 'Please enter a destination city.';
@@ -67,24 +126,66 @@ function BookParcelPage() {
     return nextErrors;
   };
 
-  const handleSubmit = (event) => {
+  const handleSubmit = async (event) => {
     event.preventDefault();
+    setSubmitError('');
+
     const validationErrors = validateForm();
     setErrors(validationErrors);
-
     if (Object.keys(validationErrors).length > 0) {
       return;
     }
 
-    const createdParcel = addDemoParcel({
-      originHub,
-      destinationCity: destinationCity.trim(),
-      weightKg: Number(weightKg),
-      serviceType,
-      customerName: customer?.name,
-    });
+    setSubmitting(true);
 
-    setBookingSummary(createdParcel);
+    try {
+      const response = await fetch(`${API_BASE_URL}/api/v1/parcels`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          originHubId,
+          destinationCity: destinationCity.trim(),
+          weightKg: Number(weightKg),
+          serviceType,
+        }),
+      });
+
+      if (response.status === 401) {
+        logout();
+        navigate('/', { replace: true });
+        return;
+      }
+
+      const payload = await response.json().catch(() => ({}));
+
+      if (!response.ok) {
+        throw new Error(
+          payload?.message ||
+            payload?.error ||
+            'Unable to book parcel. Please try again.'
+        );
+      }
+
+      const createdParcel = payload?.parcel || payload?.data || payload;
+      setBookingResult({
+        trackingId: createdParcel?.trackingId,
+        destinationCity:
+          createdParcel?.destinationCity || destinationCity.trim(),
+        weightKg: createdParcel?.weightKg ?? Number(weightKg),
+        serviceType: createdParcel?.serviceType || serviceType,
+        charge: createdParcel?.charge,
+        originHubName: selectedHub?.name || originHubId,
+      });
+    } catch (err) {
+      setSubmitError(
+        err.message || 'Unable to book parcel. Please try again.'
+      );
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -94,8 +195,8 @@ function BookParcelPage() {
           <span className="eyebrow">Shipment Booking</span>
           <h1>Book a Parcel</h1>
           <p>
-            Select your origin hub, destination city, weight, and service tier
-            for an instant live charge calculation.
+            Select an origin hub, destination city, weight, and service tier for
+            an instant live charge estimate.
           </p>
         </div>
         <Link to="/my-parcels" className="btn btn-secondary">
@@ -103,12 +204,12 @@ function BookParcelPage() {
         </Link>
       </div>
 
-      {bookingSummary && (
+      {bookingResult && (
         <div className="card booking-confirmation" role="status">
           <div className="booking-confirmation__header">
             <div>
-              <span className="badge badge-express">Booking Confirmed (Demo)</span>
-              <h2>Parcel {bookingSummary.trackingId}</h2>
+              <span className="badge badge-express">Booking Confirmed</span>
+              <h2>Tracking ID: {bookingResult.trackingId}</h2>
             </div>
             <Link to="/my-parcels" className="btn btn-primary btn-sm">
               Track in My Parcels
@@ -118,29 +219,39 @@ function BookParcelPage() {
           <div className="booking-confirmation__grid">
             <div>
               <span>Origin Hub</span>
-              <strong>{bookingSummary.originHub}</strong>
+              <strong>{bookingResult.originHubName}</strong>
             </div>
             <div>
               <span>Destination City</span>
-              <strong>{bookingSummary.destinationCity}</strong>
+              <strong>{bookingResult.destinationCity}</strong>
             </div>
             <div>
               <span>Weight</span>
-              <strong>{bookingSummary.weightKg} kg</strong>
+              <strong>{bookingResult.weightKg} kg</strong>
             </div>
             <div>
               <span>Service Type</span>
               <strong>
-                {bookingSummary.serviceType === 'express'
+                {bookingResult.serviceType === 'express'
                   ? 'Express (1.5×)'
                   : 'Standard'}
               </strong>
             </div>
             <div>
-              <span>Total Charge</span>
-              <strong>{formatRupees(bookingSummary.charge)}</strong>
+              <span>Server Charge</span>
+              <strong>
+                {bookingResult.charge !== undefined
+                  ? formatRupees(bookingResult.charge)
+                  : 'Confirmed by server'}
+              </strong>
             </div>
           </div>
+        </div>
+      )}
+
+      {submitError && (
+        <div className="alert alert-error" role="alert">
+          {submitError}
         </div>
       )}
 
@@ -149,8 +260,8 @@ function BookParcelPage() {
           <div className="card__header">
             <h2>Parcel Details</h2>
             <p>
-              All fields are validated locally. Backend booking submission will
-              be wired in Task 2.
+              Origin hubs are loaded from <code>GET /api/v1/hubs</code> and
+              bookings submit to <code>POST /api/v1/parcels</code>.
             </p>
           </div>
 
@@ -158,17 +269,29 @@ function BookParcelPage() {
             <label htmlFor="origin-hub">Origin Hub</label>
             <select
               id="origin-hub"
-              value={originHub}
-              onChange={(e) => setOriginHub(e.target.value)}
+              value={originHubId}
+              onChange={(e) => setOriginHubId(e.target.value)}
+              disabled={hubsLoading || hubs.length === 0}
             >
-              {ORIGIN_HUBS.map((hub) => (
-                <option key={hub} value={hub}>
-                  {hub}
-                </option>
-              ))}
+              {hubsLoading ? (
+                <option value="">Loading origin hubs…</option>
+              ) : hubs.length === 0 ? (
+                <option value="">No origin hubs available</option>
+              ) : (
+                hubs.map((hub) => {
+                  const id = hub._id || hub.id;
+                  const label = hub.city ? `${hub.name} (${hub.city})` : hub.name;
+                  return (
+                    <option key={id} value={id}>
+                      {label}
+                    </option>
+                  );
+                })
+              )}
             </select>
-            {errors.originHub && (
-              <span className="field-error">{errors.originHub}</span>
+            {hubsError && <span className="field-error">{hubsError}</span>}
+            {errors.originHubId && (
+              <span className="field-error">{errors.originHubId}</span>
             )}
           </div>
 
@@ -252,8 +375,12 @@ function BookParcelPage() {
           </div>
 
           <div className="form-actions">
-            <button type="submit" className="btn btn-primary">
-              Book Parcel
+            <button
+              type="submit"
+              className="btn btn-primary"
+              disabled={submitting}
+            >
+              {submitting ? 'Submitting Booking…' : 'Book Parcel'}
             </button>
           </div>
         </form>
@@ -273,7 +400,7 @@ function BookParcelPage() {
           <dl className="tariff-breakdown">
             <div className="tariff-row">
               <dt>Origin Hub</dt>
-              <dd>{originHub || '—'}</dd>
+              <dd>{selectedHub?.name || 'Not selected'}</dd>
             </div>
             <div className="tariff-row">
               <dt>Destination City</dt>
@@ -281,7 +408,9 @@ function BookParcelPage() {
             </div>
             <div className="tariff-row">
               <dt>Base Charge</dt>
-              <dd>{formatRupees(chargeBreakdown.weight > 0 ? BASE_CHARGE : 0)}</dd>
+              <dd>
+                {formatRupees(chargeBreakdown.weight > 0 ? BASE_CHARGE : 0)}
+              </dd>
             </div>
             <div className="tariff-row">
               <dt>
@@ -307,7 +436,8 @@ function BookParcelPage() {
           </div>
 
           <p className="tariff-note">
-            Rounded to the nearest rupee (e.g. 2 kg express = ₹135).
+            Estimate only — final charge and tracking ID are issued by the
+            server on booking confirmation.
           </p>
         </aside>
       </div>
