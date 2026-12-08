@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const { parcelEvents } = require('../events/parcelEvents');
 const Hub = require('../models/Hub');
 const Parcel = require('../models/Parcel');
 
@@ -52,6 +53,17 @@ async function createParcel(req, res, next) {
       weightKg: Number(weightKg),
       serviceType,
     });
+
+    parcelEvents.emit('parcel:booked', {
+      trackingId: parcel.trackingId,
+      customerId: req.user.id,
+      destinationCity: parcel.destinationCity,
+      charge: parcel.charge,
+      serviceType: parcel.serviceType,
+    });
+    console.log(
+      `[API RESPONSE] [POST /api/v1/parcels] [${new Date().toISOString()}] Tracking=${parcel.trackingId}`
+    );
 
     return res.status(201).json({
       success: true,
@@ -113,6 +125,14 @@ async function cancelParcel(req, res, next) {
     parcel.status = 'cancelled';
     await parcel.save();
 
+    parcelEvents.emit('parcel:cancelled', {
+      trackingId: parcel.trackingId,
+      customerId: parcel.customer.toString(),
+    });
+    console.log(
+      `[API RESPONSE] [PATCH /api/v1/parcels/:id/cancel] [${new Date().toISOString()}] Tracking=${parcel.trackingId}`
+    );
+
     return res.status(200).json({
       success: true,
       parcel,
@@ -156,8 +176,19 @@ async function updateParcelStatus(req, res, next) {
       });
     }
 
+    const previousStatus = parcel.status;
     parcel.status = status;
     await parcel.save();
+
+    parcelEvents.emit('parcel:statusUpdated', {
+      trackingId: parcel.trackingId,
+      customerId: parcel.customer.toString(),
+      previousStatus,
+      status: parcel.status,
+    });
+    console.log(
+      `[API RESPONSE] [PATCH /api/v1/parcels/:id/status] [${new Date().toISOString()}] Tracking=${parcel.trackingId}`
+    );
 
     return res.status(200).json({
       success: true,

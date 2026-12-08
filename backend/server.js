@@ -4,6 +4,7 @@ const express = require('express');
 const cors = require('cors');
 const mongoose = require('mongoose');
 const connectDB = require('./config/db');
+const { registerParcelEventListeners } = require('./events/parcelEvents');
 const { seedHubsIfEmpty } = require('./seed/seedHubs');
 const requestLogger = require('./middleware/requestLogger');
 const { notFoundHandler, errorHandler } = require('./middleware/errorHandler');
@@ -15,6 +16,7 @@ const app = express();
 const PORT = process.env.PORT || 5000;
 
 mongoose.set('bufferTimeoutMS', 3000);
+registerParcelEventListeners();
 
 // 1. requestLogger
 app.use(requestLogger);

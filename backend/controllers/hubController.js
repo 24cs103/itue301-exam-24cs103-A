@@ -1,9 +1,24 @@
 const mongoose = require('mongoose');
 const Hub = require('../models/Hub');
+const { appCache, HUB_CACHE_KEY } = require('../utils/cache');
 
 async function getHubs(_req, res, next) {
   try {
+    const cachedHubs = appCache.get(HUB_CACHE_KEY);
+    if (cachedHubs) {
+      res.set('X-Cache', 'HIT');
+      console.log(`[CACHE HIT] ${HUB_CACHE_KEY}`);
+      return res.status(200).json({
+        success: true,
+        hubs: cachedHubs,
+      });
+    }
+
     const hubs = await Hub.find().sort({ name: 1 });
+    appCache.set(HUB_CACHE_KEY, hubs);
+    res.set('X-Cache', 'MISS');
+    console.log(`[CACHE MISS] ${HUB_CACHE_KEY}`);
+
     return res.status(200).json({
       success: true,
       hubs,
@@ -32,6 +47,9 @@ async function toggleHubOperational(req, res, next) {
 
     hub.isOperational = !hub.isOperational;
     await hub.save();
+
+    appCache.del(HUB_CACHE_KEY);
+    console.log(`[CACHE INVALIDATED] ${HUB_CACHE_KEY}`);
 
     return res.status(200).json({
       success: true,
