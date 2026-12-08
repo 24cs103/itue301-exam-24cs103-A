@@ -4,16 +4,19 @@ const hubSchema = new mongoose.Schema(
   {
     name: {
       type: String,
-      required: true,
+      required: [true, 'Hub name is required.'],
       trim: true,
     },
     city: {
       type: String,
-      required: true,
+      required: [true, 'Hub city is required.'],
       trim: true,
     },
     code: {
       type: String,
+      required: [true, 'Hub code is required.'],
+      unique: true,
+      uppercase: true,
       trim: true,
     },
     isOperational: {

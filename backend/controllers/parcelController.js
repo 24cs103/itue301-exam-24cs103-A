@@ -1,3 +1,4 @@
+const mongoose = require('mongoose');
 const Hub = require('../models/Hub');
 const Parcel = require('../models/Parcel');
 
@@ -9,14 +10,22 @@ const VALID_PARCEL_STATUSES = [
   'cancelled',
 ];
 
+const ALLOWED_STATUS_TRANSITIONS = {
+  booked: ['in-transit'],
+  'in-transit': ['out-for-delivery'],
+  'out-for-delivery': ['delivered'],
+  delivered: [],
+  cancelled: [],
+};
+
 async function createParcel(req, res, next) {
   try {
     const { originHubId, destinationCity, weightKg, serviceType } = req.body;
 
-    if (!originHubId) {
+    if (!originHubId || !mongoose.Types.ObjectId.isValid(originHubId)) {
       return res.status(400).json({
         success: false,
-        message: 'Validation failed: originHubId is required.',
+        message: 'Validation failed: a valid originHubId is required.',
       });
     }
 
@@ -28,9 +37,17 @@ async function createParcel(req, res, next) {
       });
     }
 
+    if (!hub.isOperational) {
+      return res.status(400).json({
+        success: false,
+        message: `Origin hub "${hub.name}" is currently not operational.`,
+      });
+    }
+
+    // Server-side charge & trackingId generation; ignore any client-supplied charge/status.
     const parcel = await Parcel.create({
       customer: req.user.id,
-      originHub: originHubId,
+      originHub: hub._id,
       destinationCity: destinationCity.trim(),
       weightKg: Number(weightKg),
       serviceType,
@@ -49,9 +66,9 @@ async function createParcel(req, res, next) {
 
 async function getMyParcels(req, res, next) {
   try {
-    const parcels = await Parcel.find({ customer: req.user.id }).sort({
-      createdAt: -1,
-    });
+    const parcels = await Parcel.find({ customer: req.user.id })
+      .populate('originHub', 'name city code isOperational')
+      .sort({ createdAt: -1 });
 
     return res.status(200).json({
       success: true,
@@ -64,6 +81,13 @@ async function getMyParcels(req, res, next) {
 
 async function cancelParcel(req, res, next) {
   try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid parcel id format.',
+      });
+    }
+
     const parcel = await Parcel.findById(req.params.id);
     if (!parcel) {
       return res.status(404).json({
@@ -82,7 +106,7 @@ async function cancelParcel(req, res, next) {
     if (parcel.status !== 'booked') {
       return res.status(400).json({
         success: false,
-        message: 'Only booked parcels can be cancelled.',
+        message: `Only booked parcels can be cancelled. Current status: ${parcel.status}.`,
       });
     }
 
@@ -100,6 +124,13 @@ async function cancelParcel(req, res, next) {
 
 async function updateParcelStatus(req, res, next) {
   try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid parcel id format.',
+      });
+    }
+
     const { status } = req.body || {};
 
     if (!VALID_PARCEL_STATUSES.includes(status)) {
@@ -114,6 +145,14 @@ async function updateParcelStatus(req, res, next) {
       return res.status(404).json({
         success: false,
         message: 'Parcel not found.',
+      });
+    }
+
+    const allowedNext = ALLOWED_STATUS_TRANSITIONS[parcel.status] || [];
+    if (!allowedNext.includes(status)) {
+      return res.status(400).json({
+        success: false,
+        message: `Invalid status transition from "${parcel.status}" to "${status}". Allowed next status: ${allowedNext.length ? allowedNext.join(', ') : 'none (terminal state)'}.`,
       });
     }
 
@@ -134,4 +173,5 @@ module.exports = {
   getMyParcels,
   cancelParcel,
   updateParcelStatus,
+  ALLOWED_STATUS_TRANSITIONS,
 };

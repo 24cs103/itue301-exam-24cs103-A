@@ -4,6 +4,7 @@ const express = require('express');
 const cors = require('cors');
 const mongoose = require('mongoose');
 const connectDB = require('./config/db');
+const { seedHubsIfEmpty } = require('./seed/seedHubs');
 const requestLogger = require('./middleware/requestLogger');
 const { notFoundHandler, errorHandler } = require('./middleware/errorHandler');
 const authRoutes = require('./routes/authRoutes');
@@ -38,6 +39,10 @@ app.use(errorHandler);
 async function startServer() {
   try {
     await connectDB();
+    const seedResult = await seedHubsIfEmpty();
+    if (seedResult.seeded) {
+      console.log(`Seeded ${seedResult.count} default hubs.`);
+    }
   } catch (err) {
     console.error(`MongoDB connection error: ${err.message}`);
   }

@@ -1,3 +1,4 @@
+const mongoose = require('mongoose');
 const Hub = require('../models/Hub');
 
 async function getHubs(_req, res, next) {
@@ -14,6 +15,13 @@ async function getHubs(_req, res, next) {
 
 async function toggleHubOperational(req, res, next) {
   try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid hub id format.',
+      });
+    }
+
     const hub = await Hub.findById(req.params.id);
     if (!hub) {
       return res.status(404).json({
